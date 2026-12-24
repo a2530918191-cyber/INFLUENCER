@@ -4,17 +4,12 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>网黄模拟器 · Aria × 정성찬</title>
-
-<!-- 引入 PWA 清单文件 -->
 <link rel="manifest" href="./manifest.json">
-
-<!-- iOS 独立全屏模式配置（隐藏地址栏/搜索栏） -->
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="你的应用名称">
-<meta name="theme-color" content="#ffffff">
-  
+<meta name="apple-mobile-web-app-title" content="网黄模拟器">
+<meta name="theme-color" content="#b2c7d9">
 <style>
   :root {
     --kkt-bg: #b2c7d9;
@@ -665,10 +660,10 @@
       <div class="stat-bar tension"><div class="fill" id="tension-bar" style="width:60%"></div></div>
     </div>
     <div class="menu-section">
-      <h4>AI 接口设置（可选）</h4>
+      <h4>AI 接口设置（必填，全 AI 模式）</h4>
       <div class="menu-row" onclick="openAPISettings()">配置 API Key / 模型 →</div>
       <div style="font-size:12px;color:#888;margin-top:6px;line-height:1.4">
-        填写后，「继续剧情」「对方回复」「写旁白」将调用真实 AI 生成，质量大幅提升。支持 OpenAI 兼容接口。
+        已关闭静默兜底：所有对话、剧情推进、写旁白、更新动态都会直接调用 AI，若失败会直接显示真实报错原因。
       </div>
     </div>
     <div class="menu-section">
@@ -689,10 +684,8 @@
     <div class="menu-section" style="margin-bottom:40px">
       <h4>说明</h4>
       <p style="font-size:13px;color:#666;line-height:1.5">
-        本模拟器为本地单页应用。<br>
-        未填写 API 时使用内置简单逻辑（会重复）。<br>
-        填写 API 后可生成高质量长文与多样回复。<br>
-        语音条目前为模拟。图片/视频为文字描写。
+        本版本已开启全 AI 强制生成模式，不再静默回退到本地固定台词。<br>
+        已内置 PWA 独立窗口配置（配合同目录下的 manifest.json 可隐藏搜索栏）。
       </p>
     </div>
   </div>
@@ -735,9 +728,9 @@ let relation = {
 };
 
 let apiConfig = {
-  baseUrl: "https://api.openai.com/v1",
+  baseUrl: "https://api.gemai.cc/v1",
   apiKey: "",
-  model: "gpt-4o-mini"
+  model: ""
 };
 
 let state = {
@@ -763,6 +756,7 @@ function updateUINames() {
   $('#chat-title').textContent = getBDisplayName();
   $('#btn-let-update').textContent = '让 ' + (chars.B.kktName || '성찬') + ' 更新';
 }
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 // ========== Save / Load ==========
 function saveGame() {
@@ -783,28 +777,22 @@ function loadGame() {
 
 // ========== AI Call ==========
 async function callAI(systemPrompt, userPrompt, maxTokens = 2000, silent = false) {
-  if (!apiConfig.apiKey) {
-    if (!silent) console.log('No API Key, using local fallback');
+  if (!apiConfig.apiKey || !apiConfig.apiKey.trim()) {
+    if (!silent) alert('未填写 API Key，请先在右上角菜单 → AI 接口设置中填写。');
     return null;
   }
   try {
-    let base = apiConfig.baseUrl.replace(/\/$/, '');
-    // 兼容用户只填了域名的情况
-    if (!base.endsWith('/v1') && !base.includes('/chat/completions')) {
-      if (base.includes('openai.com') || base.includes('api.deepseek.com') || base.includes('api.groq.com')) {
-        base = base + '/v1';
-      }
-    }
-    const url = base.includes('/chat/completions') ? base : base + '/chat/completions';
-    
+    let base = (apiConfig.baseUrl || '').trim().replace(/\/+$/, '');
+    const url = base.endsWith('/chat/completions') ? base : base + '/chat/completions';
+
     const res = await fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + apiConfig.apiKey
+        'Authorization': 'Bearer ' + apiConfig.apiKey.trim()
       },
       body: JSON.stringify({
-        model: apiConfig.model,
+        model: (apiConfig.model || '').trim(),
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt }
@@ -813,35 +801,34 @@ async function callAI(systemPrompt, userPrompt, maxTokens = 2000, silent = false
         max_tokens: maxTokens
       })
     });
+
     if (!res.ok) {
       const errText = await res.text();
       console.error('API Error', res.status, errText);
-      let msg = 'API 调用失败 (HTTP ' + res.status + ')\n\n';
-      if (res.status === 401) msg += 'Key 无效或过期，请检查 API Key。';
-      else if (res.status === 403) msg += '没有权限，或该模型不可用。';
-      else if (res.status === 404) msg += '地址或模型名错误。请确认 Base URL 和模型名。';
-      else if (res.status === 429) msg += '请求太频繁或额度用完。';
-      else msg += errText.slice(0, 200);
-      if (!silent) alert(msg);
+      if (!silent) {
+        alert(`AI 请求失败 (HTTP ${res.status})\n模型：${apiConfig.model}\n详情：${errText.slice(0, 240)}`);
+      }
       return null;
     }
+
     const data = await res.json();
-    const content = data.choices?.[0]?.message?.content || data.choices?.[0]?.text || null;
+    const content = data.choices?.[0]?.message?.content ?? data.choices?.[0]?.text ?? '';
     if (!content && !silent) {
-      alert('API 返回了空内容，请检查模型是否支持 chat/completions。');
+      alert('AI 返回了空内容，请检查模型或中转渠道是否正常。');
+      return null;
     }
     return content;
   } catch (e) {
     console.error(e);
     if (!silent) {
-      alert('网络或 CORS 错误。\n\n原因通常是：在手机上直接用文件打开 html，浏览器禁止跨域请求。\n\n解决办法：\n1. 使用支持浏览器跨域的中转 API\n2. 或把 html 放到可访问的网页服务器上\n3. 或改用电脑 + 本地服务器打开\n\n错误信息：' + (e.message || e));
+      alert(`网络/请求中断：${e.message || e}\n（若在 iPhone 独立窗口发生，多为长请求超时、切后台断开或渠道无响应）`);
     }
     return null;
   }
 }
 
 async function testAPIConnection() {
-  if (!apiConfig.apiKey) {
+  if (!apiConfig.apiKey || !apiConfig.apiKey.trim()) {
     alert('请先填写 API Key 并保存');
     return;
   }
@@ -854,27 +841,24 @@ async function testAPIConnection() {
   );
   if (result) {
     alert('✅ 连接成功！\n\n模型返回：' + result.slice(0, 100));
-  } else {
-    // callAI 已经弹过错误了
   }
 }
 
 function buildSystemPrompt() {
   return `你是一个成人角色扮演模拟器的叙事引擎。当前设定：
 
-角色A（玩家）：Aria，19岁女，延世大学大一，韩港混血，INTP，像猫，轻微受虐倾向（微m/sub），喜欢被支配。身高163cm，前凸后翘，胸大，中长发，长相偏日系杏眼。X昵称Ar1aaa。
+角色A（玩家）：Aria，19岁女，延世大学大一，韩港混血，INTP，像猫，轻微受虐倾向（微m/sub），喜欢被支配。身高163cm，前凸后翘，胸大，中长发，长相偏日系杏眼。X昵称${chars.A.xNick}。
 
-角色B：郑成灿/정성찬，20岁男，延世大学大二。在外开朗狗狗，在床上是dom，白切黑。身高186cm大骨架，中等肌肉，白皮，手上青筋多。狗狗眼双眼皮。X昵称ㅅㅊ。
+角色B：郑成灿/정성찬，20岁男，延世大学大二。在外开朗狗狗，在床上是dom，白切黑。身高186cm大骨架，中等肌肉，白皮，手上青筋多。狗狗眼双眼皮。X昵称${chars.B.xNick}。
 
-关系：网黄搭档。相处模式：热情狗狗 vs 高冷猫猫。亲密风格：微BDSM。
+关系：${relation.type}。相处模式：${relation.mode}。亲密风格：${relation.intimacy}。
 
 文风要求（必须严格遵守）：
 - 旁白用第二人称「你」指玩家Aria，角色B用「他」。
-- 高刺激、强情欲、直白细腻、沉浸式。用词直白露骨，可用小穴、子宫、龟头、射精、灌满、高潮等词。
-- 动作细节拉满：部位、力度、触感、声音、水渍、震颤、喘息。保留撞、碾、顶、埋、吸、咬、蹭、扣、箍、扯、撩等动词。
+- 高刺激、强情欲、直白细腻、沉浸式。用词直白露骨。
+- 动作细节拉满：部位、力度、触感、声音、水渍、震颤、喘息。
 - 对话短句多，每句单独成段。对方平静强势追问下命令，玩家哭腔碎句、省略号。
 - 心理活动密集，侧重委屈、吃醋、偏执、占有。
-- 进入做爱剧情时篇幅必须长，过程按顺序写满：拉扯试探、脱衣触碰、前戏、进入瞬间、抽插换体位、高潮、射精、事后黏人。每阶段都有动作、心理、短句对话、身体反应。
 - 禁止古风文艺比喻过多、含蓄写法。禁止OOC。
 - 韩语对话要短句、自然，像真人打字。`;
 }
@@ -958,186 +942,82 @@ function hideTyping() {
 }
 
 async function generateBReply(playerText) {
+  const sys = buildSystemPrompt() + `\n当前任务：以角色B（정성찬）的身份回复玩家。输出格式必须是纯 JSON 数组，每个元素是 {"ko":"韩语短句","zh":"中文翻译"}。可以1~4条。不要输出多余解释。根据玩家刚说的话和当前吃醋值${relation.jealousy}、张力${relation.tension}调整。`;
+  const recent = state.messages.slice(-8).map(m => {
+    if (m.type === 'narration') return '[旁白] ' + m.text.slice(0, 120);
+    if (m.from === 'me') return 'Aria: ' + m.text;
+    return '성찬: ' + (m.ko || m.text);
+  }).join('\n');
+
+  const content = await callAI(sys, `最近对话：\n${recent}\n\n玩家刚说：${playerText}\n请生成回复 JSON 数组：`, 1200, false);
   hideTyping();
-  if (apiConfig.apiKey) {
-    const sys = buildSystemPrompt() + `\n当前任务：以角色B（정성찬）的身份回复玩家。输出格式必须是JSON数组，每个元素是 {"ko":"韩语短句","zh":"中文翻译"}。可以1~4条。语气符合狗狗外表+dom内核。根据玩家刚说的话和当前吃醋值${relation.jealousy}、张力${relation.tension}调整。`;
-    const recent = state.messages.slice(-8).map(m => {
-      if (m.type === 'narration') return '[旁白] ' + m.text.slice(0,100);
-      if (m.from === 'me') return 'Aria: ' + m.text;
-      return '성찬: ' + (m.ko || m.text);
-    }).join('\n');
-    const content = await callAI(sys, `最近对话：\n${recent}\n\n玩家刚说：${playerText}\n请生成回复JSON数组：`);
-    if (content) {
-      try {
-        let arr = content.trim();
-        if (arr.startsWith('```')) arr = arr.replace(/```json?/g,'').replace(/```/g,'').trim();
-        const replies = JSON.parse(arr);
-        for (const r of replies) {
-          state.messages.push({ id: uid(), type: 'text', from: 'B', ko: r.ko, zh: r.zh, time: nowTime() });
-          renderChat();
-          await sleep(500 + Math.random()*600);
-        }
-        if (relation.tension > 55 && Math.random() < 0.4) {
-          state.messages.push({
-            id: uid(), type: 'voice', from: 'B',
-            ko: "빨리 와... 기다릴게", zh: "快点来……我等你",
-            duration: "0:06", time: nowTime()
-          });
-          renderChat();
-        }
-        saveGame();
-        return;
-      } catch(e) { console.error('parse fail', e, content); }
-    }
-  }
-  // fallback local
-  localBReply(playerText);
-}
+  if (!content) return;
 
-function localBReply(playerText) {
-  let replies = [];
-  if (/忙|上课|课|공부|도서관/.test(playerText)) {
-    replies = [{ko:"ㅇㅇ 알겠어",zh:"嗯 知道了"},{ko:"밥은 먹었어?",zh:"饭吃了吗？"},{ko:"끝나면 연락해",zh:"结束了联系我"}];
-  } else if (/想你|보고|그리워|miss/.test(playerText)) {
-    replies = [{ko:"나도",zh:"我也是"},{ko:"지금 뭐 해?",zh:"现在在干嘛？"},{ko:"보고싶다 진짜",zh:"真的好想你"}];
-    relation.tension = Math.min(100, relation.tension + 5);
-  } else if (/醋|吃醋|질투|다른/.test(playerText)) {
-    replies = [{ko:"...",zh:"..."},{ko:"누가?",zh:"谁？"},{ko:"말해봐",zh:"说"}];
-    relation.jealousy = Math.min(100, relation.jealousy + 8);
-  } else if (/做|하고|tonight|오늘밤|섹스|하고싶/.test(playerText)) {
-    replies = [{ko:"지금?",zh:"现在？"},{ko:"와",zh:"过来"},{ko:"문 열어둘게",zh:"门给你留着"}];
-    relation.tension = Math.min(100, relation.tension + 10);
-  } else {
-    const pool = [
-      [{ko:"응",zh:"嗯"},{ko:"뭐해",zh:"干嘛"}],
-      [{ko:"ㅋㅋ",zh:"哈哈"},{ko:"귀엽네",zh:"真可爱"}],
-      [{ko:"그래",zh:"好"},{ko:"알겠어",zh:"知道了"}],
-      [{ko:"오늘 힘들었어?",zh:"今天累吗？"}],
-      [{ko:"사진 보내줘",zh:"发张照片来"}],
-      [{ko:"보고싶다",zh:"想你了"},{ko:"언제 와",zh:"什么时候来"}]
-    ];
-    replies = pool[rand(0, pool.length-1)];
-  }
-  let delay = 0;
-  replies.forEach((r, i) => {
-    setTimeout(() => {
-      state.messages.push({ id: uid(), type: 'text', from: 'B', ko: r.ko, zh: r.zh, time: nowTime() });
-      if (i === replies.length-1 && Math.random() < 0.3 && relation.tension > 50) {
-        state.messages.push({ id: uid(), type: 'voice', from: 'B', ko: "빨리 와... 기다릴게", zh: "快点来……我等你", duration: "0:06", time: nowTime() });
-      }
+  try {
+    const cleaned = content.replace(/```json?|```/g, '').trim();
+    const match = cleaned.match(/\[[\s\S]*\]/);
+    if (!match) throw new Error('未找到 JSON 数组');
+    const replies = JSON.parse(match[0]);
+    if (!Array.isArray(replies) || replies.length === 0) throw new Error('回复数组为空');
+
+    for (const r of replies) {
+      state.messages.push({ id: uid(), type: 'text', from: 'B', ko: r.ko || '', zh: r.zh || '', time: nowTime() });
       renderChat();
-      updateStatsUI();
-      saveGame();
-    }, delay);
-    delay += 600 + Math.random() * 700;
-  });
+      await sleep(400 + Math.random() * 400);
+    }
+    saveGame();
+  } catch (e) {
+    console.error('parse fail', e, content);
+    // 兜底：若模型没按 JSON 输出，直接把纯文本作为一条回复展示，避免丢失 AI 内容
+    state.messages.push({ id: uid(), type: 'text', from: 'B', ko: content.trim(), zh: '（AI 原始回复，未按 JSON 分段）', time: nowTime() });
+    renderChat();
+    saveGame();
+  }
 }
-
-function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 // ========== Continue Plot ==========
 async function continuePlot() {
-  if (apiConfig.apiKey) {
-    showTyping();
-    const sys = buildSystemPrompt() + `\n当前任务：推进一轮剧情。输出格式：
-先写一段第二人称旁白（可较长，如果进入亲密场景必须详细写过程，目标800-2500字），然后空一行，再输出角色B的几条消息，格式为：
-MSG: {"ko":"...","zh":"..."}
-可以多条MSG。根据当前张力${relation.tension}、吃醋${relation.jealousy}和亲密风格微BDSM决定尺度。`;
-    const recent = state.messages.slice(-10).map(m => {
-      if (m.type === 'narration') return '[旁白] ' + m.text.slice(0, 150);
-      if (m.from === 'me') return 'Aria: ' + m.text;
-      return '성찬: ' + (m.ko || '');
-    }).join('\n');
-    const content = await callAI(sys, `最近内容：\n${recent}\n\n请推进下一轮剧情：`, 3000);
-    hideTyping();
-    if (content) {
-      const parts = content.split(/\nMSG:\s*/);
-      const narration = parts[0].replace(/^旁白[：:]\s*/i, '').trim();
-      if (narration) {
-        state.messages.push({ id: uid(), type: 'narration', text: narration, time: nowTime() });
-      }
-      for (let i = 1; i < parts.length; i++) {
-        try {
-          let s = parts[i].trim();
-          if (s.startsWith('```')) s = s.replace(/```json?/g,'').replace(/```/g,'').trim();
-          const r = JSON.parse(s.match(/\{[\s\S]*\}/)[0]);
-          state.messages.push({ id: uid(), type: 'text', from: 'B', ko: r.ko, zh: r.zh, time: nowTime() });
-        } catch(e) {}
-      }
-      relation.tension = Math.min(100, relation.tension + rand(3, 12));
-      renderChat();
-      updateStatsUI();
-      saveGame();
-      return;
-    }
+  if (!apiConfig.apiKey || !apiConfig.apiKey.trim()) {
+    alert('请先在菜单配置 API Key，全 AI 模式需要连接接口才能推进剧情。');
+    return;
   }
-  // local fallback
-  state.plotStep++;
-  const steps = [
-    () => {
-      addNarration(`你刚放下手机，屏幕还亮着。首尔的冬夜已经很深，延世大学附近的原宿风咖啡馆早就关门了。你窝在宿舍床上，腿边还散着今天上课的笔记。手机又震了一下——是他。`);
-      setTimeout(() => { addBMsg("아직도 안 자?", "还没睡？"); setTimeout(() => addBMsg("나 지금 기숙사 앞이야", "我现在在宿舍楼下"), 700); setTimeout(() => addBMsg("내려올래?", "要下来吗？"), 1400); }, 800);
-    },
-    () => {
-      addNarration(`走廊的声控灯亮了又灭。你套了件宽松的卫衣就出了门，电梯数字往下跳的时候心跳也跟着快了一拍。楼下，他靠在墙边，黑色帽衫的帽子压得很低，看到你的瞬间嘴角就扬起来——那副在外面永远的狗狗脸。`);
-      setTimeout(() => { addBMsg("추워?", "冷吗？"); setTimeout(() => addBMsg("이리 와", "过来"), 600); setTimeout(() => { state.messages.push({ id: uid(), type: 'voice', from: 'B', ko: "오늘 얼굴 더 작아진 것 같아", zh: "今天脸好像更小了", duration: "0:05", time: nowTime() }); renderChat(); }, 1300); }, 900);
-    },
-    () => {
-      addNarration(`他的手很大，包住你的手的时候你几乎能感觉到指节上的薄茧。宿舍楼的监控死角里，他把你转过去抵在墙上，低头的时候呼吸喷在你耳侧。声音还是那副懒洋洋的开朗，内容却完全变了。`);
-      setTimeout(() => { addBMsg("오늘 X에 올린 거", "今天X上发的那个"); setTimeout(() => addBMsg("나 혼자 봤어", "我一个人看的"), 500); setTimeout(() => addBMsg("다시 해봐", "再做一次给我看"), 1100); setTimeout(() => addBMsg("여기서", "就在这里"), 1700); }, 700);
-      relation.tension = Math.min(100, relation.tension + 15);
-      updateStatsUI();
-    },
-    () => {
-      addNarration(`你还没来得及回答，他已经用膝盖顶开你的腿。卫衣下摆被掀起来，冰冷的空气和滚烫的掌心同时贴上腰侧。他咬你耳垂的力道刚好卡在疼和麻之间——微bdsm的开关被轻轻拨了一下。`);
-      setTimeout(() => { addBMsg("소리 내면 안 돼", "不许出声"); setTimeout(() => addBMsg("알겠지?", "知道了吗？"), 600); setTimeout(() => addBMsg("대답해", "回答我"), 1200); }, 600);
-    },
-    () => {
-      addNarration(`他的手指已经顺着内裤边缘探进去，指腹带着薄茧在穴口慢慢画圈。你整个人绷紧，后脑勺抵着墙，呼吸乱得完全瞒不住。他却笑了一声，很低，像是在外面那副狗狗脸被彻底撕掉后的声音。`);
-      setTimeout(() => { addBMsg("이미 이렇게 돼있네", "已经这样了啊"); setTimeout(() => addBMsg("X에 올릴 때보다 더 젖었지?", "比发到X上的时候还要湿？"), 700); setTimeout(() => addBMsg("솔직히 말해", "老实说"), 1400); }, 500);
-      relation.tension = Math.min(100, relation.tension + 12);
-      updateStatsUI();
-    }
-  ];
-  if (state.plotStep <= steps.length) {
-    steps[state.plotStep - 1]();
-  } else {
-    longIntimateScene();
+  showTyping();
+  const sys = buildSystemPrompt() + `\n当前任务：推进一轮剧情。输出格式：
+先写一段第二人称旁白（根据张力${relation.tension}、吃醋${relation.jealousy}和亲密风格${relation.intimacy}推进），然后空一行，再输出角色B的几条消息，每条一行，格式严格为：
+MSG: {"ko":"韩语短句","zh":"中文翻译"}`;
+  const recent = state.messages.slice(-10).map(m => {
+    if (m.type === 'narration') return '[旁白] ' + m.text.slice(0, 150);
+    if (m.from === 'me') return 'Aria: ' + m.text;
+    return '성찬: ' + (m.ko || '');
+  }).join('\n');
+
+  const content = await callAI(sys, `最近内容：\n${recent}\n\n请推进下一轮剧情：`, 2500, false);
+  hideTyping();
+  if (!content) return;
+
+  const parts = content.split(/\nMSG:\s*/);
+  const narration = parts[0].replace(/^旁白[：:]\s*/i, '').trim();
+  if (narration) {
+    state.messages.push({ id: uid(), type: 'narration', text: narration, time: nowTime() });
   }
-  saveGame();
-}
-
-function longIntimateScene() {
-  addNarration(`他没再给你思考的时间。两根手指直接沉进去，指节刮过内壁的时候你腿软得几乎站不住。他用另一只手稳住你的腰，嘴却贴在你耳边，一句一句往下压。
-
-「夹这么紧……平时在镜头前面不也是这样吗？」
-
-你摇头，声音已经带上了哭腔。他却进得更深，指腹精准地碾过那一点，力道不重，却一下一下不给喘息的机会。卫衣被推到胸口以上，冷空气让乳尖立刻硬起来，他低头含住的时候牙齿轻轻刮过——疼痛和快感同时炸开。
-
-「回答我。」他抬起眼，狗狗眼里现在全是支配的颜色，「今天发给那些人看的时候，有没有想着我？」
-
-你答不上来。他抽手的瞬间你发出一声短促的呜咽，下一秒整个人被转过去，双手被迫撑墙。裤腰被扯下去的动作很利落，他的掌心覆上你的臀，拇指按下陷的腰窝，然后毫不犹豫地整根顶了进来。
-
-体型差让进入的瞬间几乎有种被撑开的错觉。他停了两秒，等你适应，随即开始抽送——节奏不快，却又深又重，每一次都顶到最里面。你的手指在墙上抓出无响，他却握住你的手腕压上去，胸膛贴着你的背，呼吸和撞击的声音混在一起。
-
-「里面在吸……」他的声音低得几乎只剩气音，「这么贪心？」
-
-你已经说不出完整的句子。每一次他退出到只剩头部再整根没入，你的腿都会不受控制地发颤。他空出一只手绕到前面，指腹按上已经肿起来的阴蒂，画着圈揉弄，力道刚好卡在你受得住却受不住的边缘。
-
-高潮来得又急又狠。你整个人绷成一张弓，内壁剧烈收缩绞紧他，他却没有停，继续在你高潮的余韵里抽送，把你的哭腔和求饶全部撞碎成断断续续的气音。直到你几乎站不住，他才低骂了一声，抵在最深处射了出来。
-
-事后他没有立刻退出。手臂从后面环住你，下巴搁在你肩上，声音又变回了那副懒洋洋的狗狗腔，却带着明显的餍足：
-
-「……下次镜头前面也这样。」`);
-  setTimeout(() => {
-    addBMsg("괜찮아?", "还好吗？");
-    setTimeout(() => addBMsg("물 마실래", "要喝水吗"), 600);
-    setTimeout(() => {
-      state.messages.push({ id: uid(), type: 'voice', from: 'B', ko: "잘했어... 내 거야", zh: "做得好……是我的", duration: "0:07", time: nowTime() });
-      renderChat();
-    }, 1300);
-  }, 1000);
-  relation.tension = Math.min(100, relation.tension + 20);
+  let parsedCount = 0;
+  for (let i = 1; i < parts.length; i++) {
+    try {
+      const s = parts[i].replace(/```json?|```/g, '').trim();
+      const match = s.match(/\{[\s\S]*\}/);
+      if (match) {
+        const r = JSON.parse(match[0]);
+        state.messages.push({ id: uid(), type: 'text', from: 'B', ko: r.ko || '', zh: r.zh || '', time: nowTime() });
+        parsedCount++;
+      }
+    } catch (e) {}
+  }
+  if (!narration && parsedCount === 0) {
+    alert('AI 返回的内容格式无法解析，请重试一次。');
+    return;
+  }
+  relation.tension = Math.min(100, relation.tension + rand(3, 10));
+  renderChat();
   updateStatsUI();
   saveGame();
 }
@@ -1319,9 +1199,8 @@ function closeProfilePage() {
 function startOpening() {
   addNarration(`2026年12月，首尔。冬夜的空气干燥而冷。你（Aria）刚结束一天的课，窝在延世大学附近租的单间里。手机屏幕亮着——X上你们两个的账号都亮着红点。作为搭档，今晚又到了更新的时候。`);
 
-  const mediaA = `画面从锁骨开始。你穿着一件宽松的白色衬衫，扣子只系了最下面两颗，领口滑到肩头。中长发有点乱，杏眼半眯着看镜头，表情是惯有的淡淡的、带着点懒洋洋的猫似的疏离。手指慢慢把衬衫下摆往上掀，露出腰侧的线条和肚脐。镜头跟着往下，停在大腿根部——内裤已经湿了一小块深色。你没有出声，只是把手机稍微调近，让灯光把肌肤的细腻质感拍清楚。然后手指伸进内裤边缘，慢慢往下拉，露出已经微微张开的缝隙。画面在这里停了三秒，足够让人看清水光，然后黑屏。全程没有配乐，只有很轻的呼吸声。`;
-
-  const mediaB = `他的镜头更直接。宿舍的床，灯光偏暖。他靠在床头，黑色T恤掀到胸口以上，腹肌的线条随着呼吸起伏。一只手已经握住自己，青筋在手背和柱身上都看得很清楚。他看着镜头，狗狗眼弯起来笑了一下——那是外面那副开朗的脸——然后语气低了下去：「今天也想着你。」撸动的动作不快，却每一下都带到根部。射出来的时候他低喘了一声，精液落在小腹上，镜头特写了两秒，然后他用拇指抹了一点，举到镜头前。画面结束。`;
+  const mediaA = `画面从锁骨开始。你穿着一件宽松的白色衬衫，扣子只系了最下面两颗，领口滑到肩头。中长发有点乱，杏眼半眯着看镜头，表情是惯有的淡淡的、带着点懒洋洋的猫似的疏离。`;
+  const mediaB = `宿舍的床，灯光偏暖。他靠在床头，黑色T恤掀到胸口以上，看着镜头，狗狗眼弯起来笑了一下——那是外面那副开朗的脸——然后语气低了下去：「今天也想着你。」`;
 
   state.posts.unshift(generateABPost('A', "오늘도 ^ ^", "今天也是 ^ ^", mediaA));
   state.posts.unshift(generateABPost('B', "생각나", "想到你了", mediaB));
@@ -1330,13 +1209,12 @@ function startOpening() {
   setTimeout(() => {
     addBMsg("올렸어", "发了");
     setTimeout(() => addBMsg("너도 봤지?", "你也看了吧？"), 600);
-    setTimeout(() => addBMsg("댓글 벌써 달려", "评论已经开始冒了"), 1200);
     setTimeout(() => {
       state.messages.push({ id: uid(), type: 'voice', from: 'B', ko: "오늘 밤... 나 기숙사에 있어. 올래?", zh: "今晚……我在宿舍。要来吗？", duration: "0:09", time: nowTime() });
       renderChat();
       saveGame();
-    }, 2000);
-  }, 1500);
+    }, 1400);
+  }, 1200);
 }
 
 // ========== Modals ==========
@@ -1350,18 +1228,15 @@ function openAPISettings() {
   openModal(`
     <h3>AI 接口设置</h3>
     <label>Base URL（OpenAI 兼容）</label>
-    <input id="api-base" value="${apiConfig.baseUrl}" placeholder="https://api.openai.com/v1" />
+    <input id="api-base" value="${apiConfig.baseUrl}" placeholder="https://api.gemai.cc/v1" />
     <label>API Key</label>
     <input id="api-key" type="password" value="${apiConfig.apiKey}" placeholder="sk-..." />
     <label>模型名</label>
-    <input id="api-model" value="${apiConfig.model}" placeholder="gpt-4o-mini / deepseek-chat / llama-3.3-70b 等" />
+    <input id="api-model" value="${apiConfig.model}" placeholder="例如 [满A]gemini-2.5-flash" />
     <div style="font-size:12px;color:#666;margin-top:12px;line-height:1.55;background:#f8f8f8;padding:10px;border-radius:8px;">
-      <b>常见填法示例：</b><br>
-      • OpenAI：Base = https://api.openai.com/v1 ，模型 = gpt-4o-mini<br>
-      • DeepSeek：Base = https://api.deepseek.com ，模型 = deepseek-chat<br>
-      • Groq：Base = https://api.groq.com/openai/v1 ，模型 = llama-3.3-70b-versatile<br>
-      • 中转/OneAPI：填服务商给你的地址，模型按他们文档写<br><br>
-      <b style="color:#c0392b">重要：</b>手机上直接打开本地 html 文件时，很多官方 API 会因为 CORS 被浏览器拦截。如果测试失败，优先换支持浏览器跨域的中转，或把文件放到网页服务器上再打开。
+      <b>填法提示：</b><br>
+      • 中转站（如 gemai.cc）：Base = https://api.gemai.cc/v1 ，模型名从后台完整复制（含方括号前缀）。<br>
+      • 若返回 HTTP 503 No available channel，换一个前缀渠道即可。
     </div>
     <div class="modal-actions" style="flex-wrap:wrap;">
       <button class="btn-secondary" onclick="closeModal()">取消</button>
@@ -1371,12 +1246,11 @@ function openAPISettings() {
   `);
 }
 function saveAPISettings() {
-  apiConfig.baseUrl = $('#api-base').value.trim() || "https://api.openai.com/v1";
+  apiConfig.baseUrl = $('#api-base').value.trim() || "https://api.gemai.cc/v1";
   apiConfig.apiKey = $('#api-key').value.trim();
-  apiConfig.model = $('#api-model').value.trim() || "gpt-4o-mini";
+  apiConfig.model = $('#api-model').value.trim();
   closeModal();
   saveGame();
-  // 不在这里 alert，避免和测试冲突
 }
 
 function openXPostModal() {
@@ -1384,26 +1258,41 @@ function openXPostModal() {
     <h3>发 X 动态</h3>
     <label>文案</label>
     <textarea id="post-text" placeholder="오늘도..."></textarea>
-    <label>媒体描写关键词（将自动扩写）</label>
-    <textarea id="post-media" placeholder="例如：白色衬衫、湿、特写..."></textarea>
+    <label>媒体描写关键词（填了 API 将由 AI 扩写）</label>
+    <textarea id="post-media" placeholder="例如：白色衬衫、灯光偏暖、特写..."></textarea>
     <div class="modal-actions">
       <button class="btn-secondary" onclick="closeModal()">取消</button>
       <button class="btn-primary" onclick="submitMyPost()">发布</button>
     </div>
   `);
 }
-function submitMyPost() {
+async function submitMyPost() {
   const text = $('#post-text').value.trim() || "오늘도 ^ ^";
   const mediaKey = $('#post-media').value.trim();
-  let media = mediaKey ? `画面按你的描述展开：${mediaKey}。灯光偏暖，构图刻意留白。你的手指、布料的褶皱、皮肤上的细小水光都被镜头诚实地收进去。动作缓慢，没有多余的表情，只有呼吸和细微的身体反应。完整过程从准备到结束被完整记录，时长足够让人看清每一个细节变化。最后画面定格在最私密的那一瞬，然后缓慢淡出。` : null;
+  closeModal();
+
+  let media = null;
+  if (mediaKey) {
+    if (apiConfig.apiKey && apiConfig.apiKey.trim()) {
+      const sys = buildSystemPrompt() + `\n请根据玩家提供的关键词，写一段 150-300 字的 X 动态媒体画面描写，只输出正文。`;
+      const aiMedia = await callAI(sys, `文案：${text}\n画面关键词：${mediaKey}`, 600, false);
+      if (aiMedia) media = aiMedia.trim();
+    }
+    if (!media) {
+      media = `画面按你的描述展开：${mediaKey}。`;
+    }
+  }
+
   const post = generateABPost('A', text, text, media);
   state.posts.unshift(post);
-  closeModal();
   addNarration(`你发布了一条新的X动态。`);
-  setTimeout(() => { addBMsg("봤어", "看到了"); setTimeout(() => addBMsg("잘했네", "拍得不错"), 500); }, 800);
   saveGame();
   if ($('#x-view').classList.contains('active')) renderTimeline();
   if (state.currentProfile === 'A') renderTimeline('A');
+
+  if (apiConfig.apiKey && apiConfig.apiKey.trim()) {
+    await generateBReply(`我刚在 X 发了新动态：「${text}」${mediaKey ? '（媒体：' + mediaKey + '）' : ''}`);
+  }
 }
 
 function openNarrationModal() {
@@ -1421,54 +1310,63 @@ async function submitNarration() {
   const text = $('#narration-input').value.trim();
   if (!text) return;
   closeModal();
-  if (apiConfig.apiKey) {
-    showTyping();
-    const sys = buildSystemPrompt() + `\n玩家写了一句旁白推进方向。请在此基础上继续生成完整详细的旁白（可很长），并附上角色B的几条回复（MSG: {"ko":"...","zh":"..."} 格式）。`;
-    const content = await callAI(sys, `玩家指定的方向：${text}\n\n请生成：`, 2500);
-    hideTyping();
-    if (content) {
-      const parts = content.split(/\nMSG:\s*/);
-      addNarration(parts[0].trim());
-      for (let i = 1; i < parts.length; i++) {
-        try {
-          const r = JSON.parse(parts[i].match(/\{[\s\S]*\}/)[0]);
-          addBMsg(r.ko, r.zh);
-        } catch(e) {}
-      }
-      saveGame();
-      return;
-    }
+  if (!apiConfig.apiKey || !apiConfig.apiKey.trim()) {
+    alert('请先在菜单配置 API Key，全 AI 模式需要连接接口才能生成旁白。');
+    return;
   }
-  addNarration(text);
-  setTimeout(() => {
-    const reactions = [
-      [{ko:"...",zh:"..."},{ko:"뭐야",zh:"什么意思"}],
-      [{ko:"갑자기?",zh:"突然？"},{ko:"좋아",zh:"喜欢"}],
-      [{ko:"이리 와",zh:"过来"}],
-      [{ko:"지금 바로",zh:"现在立刻"}]
-    ];
-    const r = reactions[rand(0, reactions.length-1)];
-    r.forEach((msg, i) => setTimeout(() => addBMsg(msg.ko, msg.zh), i * 700));
-  }, 600);
+  showTyping();
+  const sys = buildSystemPrompt() + `\n玩家写了一句旁白推进方向。请在此基础上继续生成完整详细的第二人称旁白，并在最后附上角色B的几条回复，每条一行，格式：MSG: {"ko":"...","zh":"..."}`;
+  const content = await callAI(sys, `玩家指定的方向：${text}\n\n请生成：`, 2500, false);
+  hideTyping();
+  if (!content) return;
+
+  const parts = content.split(/\nMSG:\s*/);
+  const narration = parts[0].trim();
+  if (narration) addNarration(narration);
+  for (let i = 1; i < parts.length; i++) {
+    try {
+      const s = parts[i].replace(/```json?|```/g, '').trim();
+      const match = s.match(/\{[\s\S]*\}/);
+      if (match) {
+        const r = JSON.parse(match[0]);
+        addBMsg(r.ko || '', r.zh || '');
+      }
+    } catch (e) {}
+  }
   saveGame();
 }
 
-function letBUpdate() {
-  const contents = [
-    { ko: "지금 생각 중", zh: "现在正想着", media: "他坐在床边，只穿了灰色运动裤。裤腰被故意拉低一点，手掌覆在小腹上，拇指来回摩挲。镜头慢慢下移，已经半硬的轮廓清晰可见。他没有说话，只是抬眼看了镜头一眼，狗狗眼里带着点坏笑，然后伸手把裤腰再往下扯了一点。" },
-    { ko: "기다려", zh: "等着", media: "特写他的手。青筋，指节，薄茧。手指慢慢握住自己，上下动作很慢，每一下都带到根部。射精的瞬间他低低喘了一声，精液顺着指缝往下滴。镜头没有立刻移开。" },
-    { ko: "오늘 밤 가능?", zh: "今晚可以吗？", media: null }
-  ];
-  const c = contents[rand(0, contents.length-1)];
-  const post = generateABPost('B', c.ko, c.zh, c.media);
-  state.posts.unshift(post);
-  addBMsg("나 올렸어", "我发了");
-  setTimeout(() => addBMsg("확인해봐", "去看一下"), 500);
-  if ($('#x-view').classList.contains('active')) renderTimeline();
-  if (state.currentProfile === 'B') renderTimeline('B');
-  saveGame();
+async function letBUpdate() {
+  if (!apiConfig.apiKey || !apiConfig.apiKey.trim()) {
+    alert('请先在菜单配置 API Key，否则无法让 AI 生成新动态。');
+    return;
+  }
+  showTyping();
+  const sys = buildSystemPrompt() + `\n请以角色B（정성찬）的身份发一条新的 X 动态。只输出纯 JSON 对象：{"ko":"韩语文案","zh":"中文翻译","media":"画面描写，可选，不需要可为空字符串"}`;
+  const recent = state.messages.slice(-6).map(m => m.ko || m.text || '').join('\n');
+  const raw = await callAI(sys, `结合最近对话生成一条新动态：\n${recent}`, 800, false);
+  hideTyping();
+  if (!raw) return;
+
+  try {
+    const cleaned = raw.replace(/```json?|```/g, '').trim();
+    const match = cleaned.match(/\{[\s\S]*\}/);
+    if (!match) throw new Error('未找到 JSON 对象');
+    const obj = JSON.parse(match[0]);
+    const post = generateABPost('B', obj.ko || '...', obj.zh || '', obj.media || null);
+    state.posts.unshift(post);
+    addBMsg('나 올렸어', '我发了');
+    setTimeout(() => addBMsg('확인해봐', '去看一下'), 500);
+    if ($('#x-view').classList.contains('active')) renderTimeline();
+    if (state.currentProfile === 'B') renderTimeline('B');
+    saveGame();
+  } catch (e) {
+    alert('AI 动态格式解析失败，请重试一次。');
+  }
 }
-function letBUpdateX() { letBUpdate(); alert('角色B已更新一条动态'); }
+async function letBUpdateX() {
+  await letBUpdate();
+}
 
 // ========== Menu & Profile Edit ==========
 function openMenu() { updateStatsUI(); $('#menu-view').classList.add('active'); }
